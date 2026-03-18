@@ -1,11 +1,13 @@
 import sys
 import os
 import time
+import json
 import looker_sdk
+from looker_sdk import models40 as models
 from tabulate import tabulate
 from datetime import datetime
 
-# Import z zewnętrznej lokalizacji
+# Import z innej lokalizacji
 current_dir = os.path.dirname(os.path.abspath(__file__))
 target_path = os.path.abspath(os.path.join(current_dir, "../../looker_uprawnienia_wysylka"))
 if target_path not in sys.path:
@@ -14,80 +16,79 @@ if target_path not in sys.path:
 import looker_uprawnienia_api_prod
 
 sdk = looker_sdk.init40()
-seen_user_ids = set()
 
-def get_stats(user_id):
-    """Liczy sesje użytkownika."""
-    sessions = sdk.search_sessions(user_id=user_id)
-    return len(sessions)
+def get_role_map():
+    roles = sdk.all_roles(fields="id, name")
+    return {str(role.id): role.name for role in roles}
 
-def fetch_and_display_viewers(is_first_run):
-    global seen_user_ids
-    TARGET_ROLE = "00_viewer_0"
+def get_all_login_counts():
+    query_body = models.WriteQuery(
+        model="system__activity",
+        view="event",
+        fields=["user.id", "event.count"],
+        filters={"event.name": "login"}
+    )
+    response = sdk.run_inline_query(result_format="json", body=query_body)
+    data = json.loads(response)
+    return {str(row.get("user.id")): row.get("event.count", 0) for row in data if row.get("user.id")}
+
+def format_date(date_obj):
+    """Formatuje datę do postaci YYYY-MM-DD HH:MM:SS."""
+    if not date_obj:
+        return "Nigdy"
     
-    try:
-        # Mapowanie ról
-        role_map = {str(r.id): r.name for r in sdk.all_roles(fields="id, name")}
-        
-        # Pobranie użytkowników (last_login_at zamiast last_login)
-        users = sdk.all_users(fields="id, display_name, email, role_ids, last_login_at")
-        
-        filtered_data = []
-        for u in users:
-            role_names = [role_map.get(str(rid), "Unknown") for rid in (u.role_ids or [])]
+    # Jeśli SDK zwraca string (ISO 8601), ucinamy mikrosekundy i strefę czasową
+    if isinstance(date_obj, str):
+        try:
+            dt = datetime.strptime(date_obj[:19], "%Y-%m-%dT%H:%M:%S")
+            return dt.strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return date_obj # Fallback w razie nieznanego formatu
             
-            if TARGET_ROLE in role_names:
-                # Powiadomienie o nowym userze
-                if not is_first_run and u.id not in seen_user_ids:
-                    print(f"!!! NOWY UŻYTKOWNIK: {u.display_name} ({u.email})")
-                
-                login_count = get_stats(u.id)
-                
-                filtered_data.append({
-                    "id": u.id,
-                    "name": u.display_name,
-                    "email": u.email,
-                    "roles": ", ".join(role_names),
-                    "last_login": u.last_login_at if u.last_login_at else "Nigdy",
-                    "logins": login_count
-                })
+    # Jeśli SDK zwraca obiekt datetime
+    return date_obj.strftime("%Y-%m-%d %H:%M:%S")
 
-        # Aktualizacja bazy widocznych ID
-        current_ids = {user["id"] for user in filtered_data}
-        seen_user_ids = current_ids
-
-        # Sortowanie alfabetyczne
-        filtered_data.sort(key=lambda x: (x["name"] or "").lower())
-
-        # Nagłówek i Licznik
+def fetch_and_display_users():
+    try:
+        role_map = get_role_map()
+        login_counts = get_all_login_counts()
+        
+        users = sdk.all_users(fields="id, display_name, email, role_ids, credentials_google")
+        sorted_users = sorted(users, key=lambda u: (u.display_name or "").lower())
+        
         print(f"\n--- Aktualizacja: {datetime.now().strftime('%H:%M:%S')} ---")
-        print(f"Znaleziono użytkowników z rolą '{TARGET_ROLE}': {len(filtered_data)}")
-
-        # Przygotowanie tabeli z numeracją
-        table_rows = []
-        for idx, user in enumerate(filtered_data, start=1):
-            table_rows.append([
-                idx, 
-                user["id"], 
-                user["name"], 
-                user["email"], 
-                user["roles"], 
-                user["last_login"], 
-                user["logins"]
+        print(f"Całkowita liczba użytkowników: {len(sorted_users)}")
+        
+        table_data = []
+        for index, u in enumerate(sorted_users, start=1):
+            role_names = [role_map.get(str(rid), "Unknown") for rid in (u.role_ids or [])]
+            logins = login_counts.get(str(u.id), 0)
+            
+            # Pobranie i sformatowanie daty z obiektu credentials_google
+            google_login_date = "Nigdy"
+            if u.credentials_google and u.credentials_google.logged_in_at:
+                google_login_date = format_date(u.credentials_google.logged_in_at)
+            
+            table_data.append([
+                index,
+                u.id,
+                u.display_name,
+                u.email,
+                ", ".join(role_names) if role_names else "-",
+                google_login_date,
+                logins
             ])
 
-        headers = ["#", "ID", "Name", "Email", "Roles", "Last Login", "Logins Count"]
-        print(tabulate(table_rows, headers=headers, tablefmt="grid"))
+        headers = ["#", "ID", "Name", "Email", "Roles", "Google Logged In At", "Logins"]
+        print(tabulate(table_data, headers=headers, tablefmt="grid"))
 
     except Exception as e:
         print(f"Błąd: {e}")
 
 def main():
     INTERVAL = 300 
-    first_run = True
     while True:
-        fetch_and_display_viewers(first_run)
-        first_run = False
+        fetch_and_display_users()
         time.sleep(INTERVAL)
 
 if __name__ == "__main__":
