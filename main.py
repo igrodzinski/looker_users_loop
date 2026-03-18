@@ -72,19 +72,20 @@ def fetch_and_display_users():
                 logins
             ]
             
-            all_users_data.append([len(all_users_data) + 1] + row)
-            
             if TARGET_ROLE in role_names:
                 new_users_data.append([len(new_users_data) + 1] + row)
+                
+            all_users_data.append([len(all_users_data) + 1] + row)
 
         clear_console()
         print(f"--- Aktualizacja: {datetime.now().strftime('%H:%M:%S')} ---")
         headers = ["#", "ID", "Name", "Email", "Roles", "Google Logged In At", "Logins"]
 
-        if new_users_data:
-            print(f"\nNowi użytkownicy (rola: {TARGET_ROLE}) - Liczba: {len(new_users_data)}")
-            print(tabulate(new_users_data, headers=headers, tablefmt="grid"))
+        # Tabela 1: Nowi użytkownicy (zawsze widoczna)
+        print(f"\nNowi użytkownicy (rola: {TARGET_ROLE}) - Liczba: {len(new_users_data)}")
+        print(tabulate(new_users_data, headers=headers, tablefmt="grid"))
             
+        # Tabela 2: Wszyscy użytkownicy
         print(f"\nWszyscy użytkownicy - Całkowita liczba: {len(all_users_data)}")
         print(tabulate(all_users_data, headers=headers, tablefmt="grid"))
 
